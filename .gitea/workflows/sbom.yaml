@@ -1,0 +1,110 @@
+name: SBOM
+
+on:
+  schedule:
+    - cron: "30 3 * * *"
+  workflow_dispatch:
+
+env:
+  # renovate: datasource=github-releases depName=cdxgen/cdxgen
+  CDXGEN_VERSION: v13.6.0
+
+jobs:
+  sbom:
+    runs-on: ubuntu-latest
+    env:
+      SERVER_URL: ${{ github.server_url }}
+      BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+      DT_URL: ${{ vars.DT_URL }}
+      DT_API_KEY: ${{ secrets.DT_API_KEY }}
+      REPO_FILTER: ${{ vars.REPO_FILTER }}
+      # cdxgen resolves licenses via public registries and calls the GitHub API
+      # for that. This must be a github.com token, not the Gitea job token.
+      GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
+      FETCH_LICENSE: "true"
+
+    steps:
+      - name: Generate SBOMs and upload them to Dependency-Track
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          : "${BOT_TOKEN:?secret BOT_TOKEN is not set}"
+          : "${DT_URL:?variable DT_URL is not set}"
+          : "${DT_API_KEY:?secret DT_API_KEY is not set}"
+          : "${REPO_FILTER:?variable REPO_FILTER is not set}"
+          : "${GITHUB_TOKEN:?secret GH_TOKEN is not set}"
+          : "${RUNNER_TEMP:?RUNNER_TEMP is not set}"
+
+          for tool in git curl jq sha256sum; do
+            command -v "$tool" >/dev/null || { echo "missing tool on runner: $tool" >&2; exit 1; }
+          done
+
+          # Install the pinned cdxgen release binary and verify its checksum.
+          asset=cdxgen-linux-amd64
+          base="https://github.com/cdxgen/cdxgen/releases/download/${CDXGEN_VERSION}"
+          bin_dir="${RUNNER_TEMP}/cdxgen"
+          mkdir -p "$bin_dir"
+          curl -fsSL -o "${bin_dir}/${asset}" "${base}/${asset}"
+          curl -fsSL -o "${bin_dir}/${asset}.sha256" "${base}/${asset}.sha256"
+          (cd "$bin_dir" && sha256sum -c "${asset}.sha256")
+          chmod +x "${bin_dir}/${asset}"
+          cdxgen="${bin_dir}/${asset}"
+          "$cdxgen" --version
+
+          # Clone one repository, generate its SBOM and upload it.
+          # Lockfiles are parsed only: no package manager is executed.
+          process_repo() {
+            local full_name=$1 branch=$2 clone_url=$3 work=$4
+
+            git -c http.extraHeader="Authorization: token ${BOT_TOKEN}" \
+              clone --quiet --depth 1 --branch "$branch" "$clone_url" "${work}/src" || return 1
+
+            "$cdxgen" -r --no-install-deps --fail-on-error --spec-version 1.6 \
+              -o "${work}/bom.json" "${work}/src" || return 1
+
+            local components
+            components=$(jq '(.components // []) | length' "${work}/bom.json") || return 1
+            if [ "$components" -eq 0 ]; then
+              echo "  no components found, nothing to upload"
+              return 0
+            fi
+
+            curl -fsS -X POST "${DT_URL}/api/v1/bom" \
+              -H "X-Api-Key: ${DT_API_KEY}" \
+              -F "autoCreate=true" \
+              -F "projectName=${full_name}" \
+              -F "projectVersion=${branch}" \
+              -F "bom=@${work}/bom.json" >/dev/null || return 1
+            echo "  uploaded ${components} components"
+          }
+
+          processed=0
+          failed=()
+          page=1
+          while :; do
+            resp=$(curl -fsS -H "Authorization: token ${BOT_TOKEN}" \
+              "${SERVER_URL}/api/v1/repos/search?archived=false&mirror=false&limit=50&page=${page}")
+            [ "$(jq '.data | length' <<<"$resp")" -eq 0 ] && break
+
+            while IFS=$'\t' read -r full_name branch clone_url; do
+              # shellcheck disable=SC2053
+              [[ "$full_name" == $REPO_FILTER ]] || continue
+              echo "==> ${full_name} (${branch})"
+              work=$(mktemp -d)
+              if process_repo "$full_name" "$branch" "$clone_url" "$work"; then
+                processed=$((processed + 1))
+              else
+                failed+=("$full_name")
+              fi
+              rm -rf "$work"
+            done < <(jq -r '.data[] | select(.empty | not) | [.full_name, .default_branch, .clone_url] | @tsv' <<<"$resp")
+
+            page=$((page + 1))
+          done
+
+          echo "processed: ${processed}, failed: ${#failed[@]}"
+          if [ "${#failed[@]}" -gt 0 ]; then
+            printf 'failed: %s\n' "${failed[@]}" >&2
+            exit 1
+          fi

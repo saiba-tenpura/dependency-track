@@ -1,0 +1,36 @@
+name: Renovate
+
+on:
+  schedule:
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+
+jobs:
+  renovate:
+    runs-on: ubuntu-latest
+    container:
+      image: renovate/renovate:45.1
+    env:
+      RENOVATE_TOKEN: ${{ secrets.BOT_TOKEN }}
+      GITHUB_COM_TOKEN: ${{ secrets.GH_TOKEN }}
+      REPO_FILTER: ${{ vars.REPO_FILTER }}
+      RENOVATE_CONFIG: |
+        {
+          "platform": "gitea",
+          "endpoint": "${{ github.server_url }}/api/v1/",
+          "autodiscover": true,
+          "autodiscoverFilter": ["${{ vars.REPO_FILTER }}"],
+          "onboarding": false,
+          "requireConfig": "optional",
+          "extends": ["config:recommended", "local>${{ github.repository }}"]
+        }
+
+    steps:
+      - name: Check required configuration
+        run: |
+          : "${RENOVATE_TOKEN:?secret BOT_TOKEN is not set}"
+          : "${GITHUB_COM_TOKEN:?secret GITHUB_COM_TOKEN is not set}"
+          : "${REPO_FILTER:?variable REPO_FILTER is not set}"
+
+      - name: Run Renovate
+        run: renovate
