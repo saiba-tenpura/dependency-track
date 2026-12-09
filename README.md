@@ -1,12 +1,12 @@
-# Dependency tracking: setup plan
+# Docker Dependency-Track
 
-Renovate keeps dependencies current, cdxgen describes what each repository contains, and Dependency-Track (DT) analyzes those SBOMs for vulnerabilities and license problems. Gitea hosts the repositories and runs the jobs.
+My Dependency Track docker compose setup incl. an external Traefik instance. Using CDXGEN & Renovate to monitor software dependencies via CI.
 
 ## Architecture
 
 ```
 Browser => Traefik => DT frontend ( / ) and DT API server ( /api ) => PostgreSQL
-Gitea (external) - repos => Renovate job (Gitea Actions, hourly) => update PRs + Dependency Dashboard issue
+Gitea (external) - repos => Renovate job (Gitea Actions, every 6 hours) => update PRs + Dependency Dashboard issue
 Gitea (external) - repos => SBOM job (Gitea Actions, nightly) => cdxgen => DT API => findings, license policies
 ```
 
@@ -26,6 +26,7 @@ As for how to set up Traefik, refer to this [repository](https://github.com/saib
 7. Create a license group and a license policy (allow-list or deny-list). Policies are evaluated on BOM upload, on scheduled analysis and on manual trigger; editing a policy does not re-run it immediately.
 
 ### Gitea
+Can be setup using this [repository](https://github.com/saiba-tenpura/docker-gitea).
 
 1. Create a bot user (for example `renovate-bot`) with a full name and an email address set.
 2. Create a personal access token for it with:
