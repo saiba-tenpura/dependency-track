@@ -9,5 +9,7 @@
         "# renovate: datasource=(?<datasource>[a-z-]+) depName=(?<depName>\\S+)\\n\\s*[A-Z_]+: (?<currentValue>\\S+)"
       ]
     }
-  ]
+  ],
+  "npmrc": "allow-remote=all",
+  "npmrcMerge": "true"
 }
